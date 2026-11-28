@@ -228,6 +228,22 @@ def _buttons_named(root, names, max_depth=30):
     return _find_all(root, lambda c: c.ControlTypeName == "ButtonControl" and _name(c) in names, max_depth)
 
 
+def _stop_button(win):
+    """The Stop button next to the message box, shown while Claude is working (else None)."""
+    node = _prompt_box(win)
+    for _ in range(5):  # the Stop/Send button sits a few levels up from the message box
+        try:
+            node = node.GetParentControl() if node is not None else None
+        except Exception:
+            node = None
+        if node is None:
+            break
+        found = _buttons_named(node, {"Stop"}, max_depth=6)
+        if found:
+            return found[0]
+    return None
+
+
 def claude_busy(hwnd):
     """True while Claude is still writing a reply (the Stop button shows next to the message box)."""
     win = _window(hwnd)
@@ -237,17 +253,52 @@ def claude_busy(hwnd):
     if _find_first(area, lambda c: c.ControlTypeName == "GroupControl"
                    and _name(c) == "Currently streaming message", max_depth=4) is not None:
         return True
-    box = _prompt_box(win)
-    node = box
-    for _ in range(5):  # the Stop/Send button sits a few levels up from the message box
+    return _stop_button(win) is not None
+
+
+def stop_claude(hwnd):
+    """Presses Stop while Claude is working. False if Claude wasn't working."""
+    button = _stop_button(_window(hwnd))
+    return button is not None and switch_to(button)
+
+
+def new_chat(hwnd):
+    """Presses New in Claude's sidebar to start a fresh chat."""
+    win = _window(hwnd)
+    sidebars = _find_all(win, lambda c: c.ControlTypeName == "GroupControl" and c.Name == "Sidebar",
+                         max_depth=20)
+    for sb in sidebars:
+        found = _buttons_named(sb, {"New"}, max_depth=14)
+        if found:
+            return switch_to(found[0])
+    return False
+
+
+def scroll_chat(hwnd, where):
+    """Scrolls the open chat: where is "up", "down", "top" or "bottom"."""
+    area = _chat_area(_window(hwnd))
+    node = area
+    for _ in range(12):  # the scrolling box is a few levels above the messages
         try:
             node = node.GetParentControl() if node is not None else None
+            sp = node.GetPattern(auto.PatternId.ScrollPattern) if node is not None else None
         except Exception:
-            node = None
+            sp = None
         if node is None:
-            break
-        if _buttons_named(node, {"Stop"}, max_depth=6):
+            return False
+        try:
+            if sp is None or not sp.VerticallyScrollable:
+                continue
+            if where == "top":
+                sp.SetScrollPercent(auto.ScrollPattern.NoScrollValue, 0)
+            elif where == "bottom":
+                sp.SetScrollPercent(auto.ScrollPattern.NoScrollValue, 100)
+            else:
+                amount = auto.ScrollAmount.LargeDecrement if where == "up" else auto.ScrollAmount.LargeIncrement
+                sp.Scroll(auto.ScrollAmount.NoAmount, amount)
             return True
+        except Exception:
+            return False
     return False
 
 

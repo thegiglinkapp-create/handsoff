@@ -143,18 +143,63 @@ CMD_READ = {"read that", "read it", "read that out", "read it out", "read that a
             "read the last message", "read your reply", "read your answer", "read"}
 CMD_STOP_READING = {"stop", "stop reading", "stop talking", "stop it", "stop that", "quiet", "be quiet",
                     "pause reading", "shush", "hush", "silence", "that's enough", "thats enough"}
+# Stops Claude working on a reply. The ones with "Claude" in them work without the wake word.
+CMD_STOP_CLAUDE = {"stop claude", "claude stop", "stop generating", "stop working", "stop the reply",
+                   "stop replying", "stop writing", "stop responding", "cancel the reply"}
+SCROLL_COMMANDS = {
+    "scroll up": "up", "page up": "up", "go up": "up", "scroll up more": "up", "up a bit": "up",
+    "scroll down": "down", "page down": "down", "go down": "down", "scroll down more": "down",
+    "scroll to the top": "top", "scroll to top": "top", "go to the top": "top", "top of the chat": "top",
+    "scroll to the bottom": "bottom", "scroll to bottom": "bottom", "go to the bottom": "bottom",
+    "bottom of the chat": "bottom", "back to the bottom": "bottom", "jump to the bottom": "bottom",
+}
+# "new chat", "start a new chat", "new chat in my website project" (+ anything after carries on)
+NEW_CHAT = re.compile(
+    r"^\s*(?:(?:can you|could you|can we|could we|let's|lets|let us|please|okay|ok|so|now|"
+    r"i want to|i'd like to|we need to)[\s,]+)*"
+    r"(?:(?:start|open|make|create|begin)\s+)?(?:a\s+)?(?:brand\s+)?new\s+(?:chat|session|conversation)"
+    r"(?:\s+(?:in|for|on|inside)\s+(?:the\s+|my\s+)?(?P<name>[^.?!,]+?)(?:\s+(?:project|folder))?)?"
+    r"\s*(?=$|[.?!,]|\s+and\s)",
+    re.IGNORECASE)
+# Said while dictating: becomes a line break in the message. Only counts as its own phrase
+# (a pause before or after it), so "add a newline character" stays as words.
+def _break_pattern(words):
+    # ...and not after "a"/"the"/"each" ("put each item on a new line" is a sentence, not a command).
+    return re.compile(r"(?P<pre>^|[.,;:!?])?\s*(?<!\ba )(?<!\bthe )(?<!\beach )(?<!\bone )\b(?:" + words
+                      + r")\b(?P<post>\s*(?:[.,;:!?]+|$))?", re.IGNORECASE)
+
+
+NEW_PARAGRAPH = _break_pattern(r"(?:new|next)\s+paragraph")
+NEW_LINE = _break_pattern(r"new\s*line|next\s+line")
 
 VOICE_COMMANDS = [
     ('"Hey Claude"', "start a message"),
     ('"... enter"', "send it"),
     ('"switch to <chat>"', "change chat"),
+    ('"new chat"', "start a fresh chat"),
+    ('"new line"', "line break in your message"),
     ('"delete that"', "remove the last bit"),
     ('"clear all"', "remove everything"),
     ('"cancel"', "stop this message"),
     ('"read that"', "read Claude's reply aloud"),
     ('"stop"', "stop reading"),
+    ('"stop Claude"', "stop Claude working"),
+    ('"scroll up / down"', "move through the chat"),
     ('"stop listening"', "pause (\"start listening\" resumes)"),
 ]
+
+
+def spoken_breaks(text):
+    """'fix the header, new line, then the footer' -> 'fix the header\\nthen the footer'"""
+    def swap(brk):
+        def repl(m):
+            if m.group("pre") is None and m.group("post") is None:
+                return m.group(0)  # in the middle of a sentence: just words
+            keep = m.group("pre") if m.group("pre") in (".", "!", "?") else ""  # keep a full stop
+            return keep + brk
+        return repl
+    text = NEW_PARAGRAPH.sub(swap("\n\n"), text)
+    return NEW_LINE.sub(swap("\n"), text)
 
 # ------------------------------------------------------ Claude window check ---
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -271,7 +316,7 @@ VK_CONTROL, VK_V, VK_RETURN = 0x11, 0x56, 0x0D
 KEYEVENTF_KEYUP = 0x0002
 LOG_PATH = os.path.join(DATA_DIR, "talk_to_claude.log")
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 # Your feedback form's link (e.g. a free Tally form). The Feedback button appears once this is set.
 FEEDBACK_URL = "https://tally.so/r/o9GdAb"
 # Your Buy Me a Coffee page. The Support button appears once this is set.
@@ -368,6 +413,12 @@ def command_of(text: str):
         return None
     core = " ".join(w for w in words if w not in FILLER) or " ".join(words)
     full = " ".join(words)
+    with_claude = " ".join(w for w in words if w not in FILLER - {"claude"})
+    if full in CMD_STOP_CLAUDE or with_claude in CMD_STOP_CLAUDE:
+        return "stop_claude"
+    for phrase in (full, core):
+        if phrase in SCROLL_COMMANDS:
+            return "scroll_" + SCROLL_COMMANDS[phrase]
     for name, phrases in (("pause", CMD_PAUSE), ("resume", CMD_RESUME), ("cancel", CMD_CANCEL),
                           ("clear", CMD_CLEAR_ALL), ("delete", CMD_DELETE_LAST), ("read", CMD_READ),
                           ("stop_reading", CMD_STOP_READING)):
@@ -493,17 +544,21 @@ class App:
                 "Talk normally. Pauses are fine; it keeps adding to your message.",
                 f'Finish with "{send}" as your last word to send it.',
                 "Or click Send now. The message goes into Claude and Enter is pressed for you.",
+                'Say "new line" or "new paragraph" to break up a longer message.',
             ]),
             ("3", "Hear Claude's reply", [
                 f'Say "{wake}, read that" to hear Claude\'s latest reply.',
                 'Or click ⚙ and turn on "Read replies aloud": each reply is read out '
                 "as soon as Claude finishes.",
                 'Say "stop" to stop it. A headset works best.',
+                '"Scroll up", "scroll down", "go to the top" or "go to the bottom" move through the chat.',
+                'Say "stop Claude" to stop Claude while it\'s working on a reply.',
             ]),
             ("4", "Change chats and projects", [
                 'Say "switch to" plus a chat name: "switch to job tracker".',
                 'Natural works too: "can we move to …", "let\'s go to …".',
                 "Say a project name to open its newest chat.",
+                'Say "new chat" for a fresh chat, or "new chat in" plus a project name.',
                 "Keep talking after the name and it goes to that chat.",
             ]),
             ("5", "Lock one chat", [
@@ -734,7 +789,8 @@ class App:
         self.trigger_re = build_trigger(self.send_words)
         # Nudge the speech model towards these exact words.
         self.base_hotwords = ". ".join(self.wake_words + self.send_words
-                                       + ["Delete that", "Switch to", "Read that"]) + "."
+                                       + ["Delete that", "Switch to", "Read that", "New chat", "New line",
+                                          "Scroll up", "Stop Claude"]) + "."
         self.update_hotwords()
 
     def update_hotwords(self):
@@ -770,13 +826,19 @@ class App:
 
     def toggle_help(self):
         self.help_open = not self.help_open
-        w = self.root.winfo_width()
+        scale = ctk.ScalingTracker.get_window_scaling(self.root) or 1.0
+        w, h = self.root.winfo_width() / scale, self.root.winfo_height() / scale
         if self.help_open:
             self.help.pack(fill="x", padx=16, pady=(0, 14))
-            self.root.geometry(f"{w}x{self.root.winfo_height() + 380}")
+            self.root.update_idletasks()
+            # Grow by however tall the settings are, but never past the bottom of the screen.
+            want = self.help.winfo_reqheight() / scale + 14
+            room = self.root.winfo_screenheight() / scale - 90 - h
+            self.help_extra = max(0, min(want, room))
+            self.root.geometry(f"{int(w)}x{int(h + self.help_extra)}")
         else:
             self.help.pack_forget()
-            self.root.geometry(f"{w}x{max(400, self.root.winfo_height() - 380)}")
+            self.root.geometry(f"{int(w)}x{int(max(400, h - getattr(self, 'help_extra', 0)))}")
 
     # ---- small helpers the rest of the app uses
     def set_status(self, text, color=MUTED, hint=None):
@@ -948,9 +1010,13 @@ class App:
         log(f"read replies aloud: {self.settings['read_replies']}")
 
     # ---- reading replies aloud
-    def read_reply(self):
-        """Presses Read aloud on Claude's newest reply."""
+    def read_reply(self, wait_if_busy=True):
+        """Presses Read aloud on Claude's newest reply (or, if Claude is still replying, once it's done)."""
         hwnd = find_claude_window()
+        if wait_if_busy and hwnd and claude_ui.claude_busy(hwnd):
+            self.set_last("Claude is still replying. It'll be read out when it's done.")
+            self.read_when_done(claude_ui.current_chat(hwnd), asked=True)
+            return
         if hwnd and claude_ui.read_last_reply(hwnd):
             self.reading, self.read_started_at = True, time.time()
             self.set_last('Reading Claude\'s reply. Say "stop" to stop.')
@@ -968,8 +1034,8 @@ class App:
         self.set_last("Stopped reading.")
         log("stopped reading")
 
-    def read_when_done(self, chat):
-        """After a message is sent: wait for Claude to finish replying, then read the reply."""
+    def read_when_done(self, chat, asked=False):
+        """Wait for Claude to finish replying, then read the reply (asked: you said "read that")."""
         self.read_job += 1
         job = self.read_job
 
@@ -989,7 +1055,7 @@ class App:
                     elif quiet_since is None:
                         quiet_since = time.time()
                     elif time.time() - quiet_since >= 2.0:
-                        self.ui_queue.put(("read", (job, chat)))
+                        self.ui_queue.put(("read", (job, chat, asked)))
                         return
                     time.sleep(0.6)
         threading.Thread(target=wait, daemon=True).start()
@@ -1045,11 +1111,11 @@ class App:
                     if payload or time.time() - self.read_started_at > 4:
                         self.reading = payload
                 elif kind == "read":
-                    job, chat = payload
+                    job, chat, asked = payload
                     # Still the newest request, still on that chat, and you're not mid-sentence.
-                    if (job == self.read_job and self.read_replies.get() and not self.reading
+                    if (job == self.read_job and (asked or self.read_replies.get()) and not self.reading
                             and chat == self.current_title and not self.chunks):
-                        self.read_reply()
+                        self.read_reply(wait_if_busy=False)
                 elif kind == "claude":
                     self.claude_is_running = payload
                     if payload:
@@ -1081,12 +1147,16 @@ class App:
             self.go_idle()
             return
 
-        # While Claude reads out loud the mic hears it too: only "stop", or the wake word, count.
-        if cmd == "stop_reading":
+        # "Stop Claude" works any time, without the wake word (only when it's said with "Claude").
+        if cmd == "stop_claude" and "claude" in said.split():
             if self.reading:
                 self.stop_reading()
-                return
-            cmd = None  # not reading: a plain "stop" is just part of what you're saying
+            self.press_stop()
+            return
+        # While Claude reads out loud the mic hears it too: only "stop", or the wake word, count.
+        if cmd == "stop_reading" and self.reading:
+            self.stop_reading()
+            return
         if self.reading:
             if not self.wake_re.search(text):
                 return  # Claude's own voice coming through the speakers
@@ -1116,6 +1186,21 @@ class App:
 
         self.last_speech_at = time.time()
         self.set_last("Heard: " + text)
+        if cmd in ("stop_claude", "stop_reading"):
+            # "Hey Claude, stop" while Claude is working stops it.
+            if self.press_stop(quiet=cmd == "stop_reading") or cmd == "stop_claude":
+                return
+            cmd = None  # Claude isn't working: a plain "stop" is just part of your message
+        if cmd and cmd.startswith("scroll_"):
+            where = cmd[len("scroll_"):]
+            hwnd = find_claude_window()
+            if hwnd and claude_ui.scroll_chat(hwnd, where):
+                self.set_last({"up": "Scrolled up.", "down": "Scrolled down.", "top": "Top of the chat.",
+                               "bottom": "Bottom of the chat."}[where])
+            else:
+                beep("error")
+                self.set_last("Couldn't scroll the chat.")
+            return
         if cmd == "delete":
             self.delete_last()
             return
@@ -1132,6 +1217,14 @@ class App:
             if self.use_wake_word.get():
                 self.awake = False
             return
+        new = NEW_CHAT.match(text)
+        if new:
+            project = self.trigger_re.sub("", new.group("name") or "").strip()
+            started = self.start_new_chat(project)
+            rest = re.sub(r"^[\s.,!?]*(?:and\s+)?", "", text[new.end():])  # carries on in the new chat
+            if started and rest.strip():
+                self.handle_text(rest)
+            return
         switch = SWITCH.match(text)
         name = self.trigger_re.sub("", switch.group("name")).strip() if switch else ""
         if name and len(name.split()) <= 8:
@@ -1142,8 +1235,9 @@ class App:
                 self.handle_text(rest)
             return
 
+        text = spoken_breaks(text)  # "new line" / "new paragraph"
         if self.trigger_re.search(text):
-            rest = self.trigger_re.sub("", text).strip()
+            rest = self.trigger_re.sub("", text).lstrip(" \t").rstrip()  # keep a "new line" at the start
             if rest and not all(w in FILLER for w in normalize(rest).split()):  # drop a lone "okay"
                 self.chunks.append(rest)
             self.send_buffer()
@@ -1151,9 +1245,55 @@ class App:
             self.chunks.append(text)
             self.show_chunks()
 
+    def press_stop(self, quiet=False):
+        """Presses Claude's Stop button. True if Claude was working."""
+        hwnd = find_claude_window()
+        if hwnd and claude_ui.stop_claude(hwnd):
+            self.read_job += 1  # don't read out a reply that was cut short
+            beep("delete")
+            self.set_last("Stopped Claude.")
+            log("stopped Claude")
+            return True
+        if not quiet:
+            self.set_last("Claude isn't working on anything right now.")
+        return False
+
+    def start_new_chat(self, project=""):
+        """Opens a fresh chat, or a fresh chat in a project when one is named."""
+        hwnd = find_claude_window()
+        where, ok = "", False
+        if hwnd and project:
+            projects = claude_ui.list_projects(hwnd)
+            folder, score = claude_ui.match_with_score(project, [(f, None) for f in projects])
+            log(f"new chat in {project!r}: project {folder[0] if folder else None!r} ({score:.2f})")
+            if folder and projects[folder[0]].get("new") is not None:
+                ok, where = claude_ui.switch_to(projects[folder[0]]["new"]), f" in {folder[0]}"
+            else:
+                beep("error")
+                self.set_last(f'Couldn\'t find a project called "{project}". '
+                              "It has to be visible in Claude's sidebar.")
+                return False
+        elif hwnd:
+            ok = claude_ui.new_chat(hwnd)
+        if not ok:
+            beep("error")
+            self.set_last("Couldn't start a new chat.")
+            return False
+        beep("switch")
+        unlocked = bool(self.pinned)
+        if unlocked:  # a new chat can't be sent to while locked to another one
+            self.set_pinned(None)
+        self.current_title = None
+        self.update_target_label()
+        self.set_last(f"Started a new chat{where}." + (" Chat lock turned off." if unlocked else ""))
+        self.last_speech_at = time.time()
+        return True
+
     def send_buffer(self):
         """Sends everything said so far (the send word, or the Send now button)."""
-        message = " ".join(self.chunks).strip()
+        message = re.sub(r"[ \t]*\n[ \t]*", "\n", " ".join(self.chunks)).strip()
+        # A capital letter after each line break, like at the start.
+        message = re.sub(r"\n([a-z])", lambda m: "\n" + m.group(1).upper(), message)
         self.chunks = []
         self.show_chunks()
         if not message:

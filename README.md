@@ -35,6 +35,9 @@ Handsoff is a small Windows app for the **Claude desktop app**. Say a wake word,
 - **Wake word + send word.** Nothing happens until you say "Hey Claude", and nothing is sent until "enter" is the last word you say. Change both in settings.
 - **Hear the reply.** Say "Hey Claude, read that" and Claude reads its latest reply out loud. Or turn on "Read replies aloud" in settings and every reply is read as soon as Claude finishes. Say "stop" to stop.
 - **Switch chats by voice.** "Switch to my website project" or "let's go to the budget tracker" opens that chat or project in Claude.
+- **Start new chats.** "New chat" opens a fresh chat; "new chat in my website project" starts one in a project.
+- **Get around by voice.** "Scroll up", "scroll down", "go to the bottom". "Stop Claude" stops a reply that's going the wrong way.
+- **Line breaks.** Say "new line" or "new paragraph" to lay out longer messages.
 - **Lock one chat.** Pick a chat and everything you say goes there.
 - **Fix mistakes by voice.** "delete that", "clear all", "cancel".
 - **Only types into Claude.** It never types into Discord, your browser or anything else, and it only listens while Claude is open.
@@ -52,11 +55,15 @@ Handsoff is a small Windows app for the **Claude desktop app**. Say a wake word,
 | "Hey Claude" | Start listening |
 | "... enter" | Send the message (only as the last word) |
 | "switch to *chat name*" | Open that chat or project |
+| "new chat" / "new chat in *project*" | Start a fresh chat |
+| "new line" / "new paragraph" | Line break in your message |
 | "delete that" | Remove the last bit you said |
 | "clear all" | Remove everything so far |
 | "cancel" | Clear everything and stop listening |
 | "read that" | Read Claude's latest reply out loud |
 | "stop" | Stop reading |
+| "stop Claude" | Stop Claude while it's working |
+| "scroll up" / "scroll down" / "go to the bottom" | Move through the chat |
 | "stop listening" / "start listening" | Pause / resume |
 
 ## Install
