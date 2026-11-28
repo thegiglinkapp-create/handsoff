@@ -198,11 +198,14 @@ def wait_for_chat(hwnd, title, timeout=3.0):
     return False
 
 
+def _prompt_box(win):
+    return _find_first(win, lambda c: c.ControlTypeName == "EditControl" and c.Name == "Prompt",
+                       max_depth=45)
+
+
 def focus_prompt(hwnd):
     """Put the cursor in Claude's message box."""
-    win = _window(hwnd)
-    box = _find_first(win, lambda c: c.ControlTypeName == "EditControl" and c.Name == "Prompt",
-                      max_depth=45)
+    box = _prompt_box(_window(hwnd))
     if box is None:
         return False
     try:
@@ -210,3 +213,58 @@ def focus_prompt(hwnd):
         return True
     except Exception:
         return False
+
+
+# ---- reading replies aloud, with the Claude app's own "Read aloud" button
+
+def _chat_area(win):
+    """The list of messages in the open chat (falls back to the whole window)."""
+    area = _find_first(win, lambda c: c.ControlTypeName == "GroupControl" and c.Name == "Chat messages",
+                       max_depth=40)
+    return area if area is not None else win
+
+
+def _buttons_named(root, names, max_depth=30):
+    return _find_all(root, lambda c: c.ControlTypeName == "ButtonControl" and _name(c) in names, max_depth)
+
+
+def claude_busy(hwnd):
+    """True while Claude is still writing a reply (the Stop button shows next to the message box)."""
+    win = _window(hwnd)
+    if win is None:
+        return False
+    area = _chat_area(win)
+    if _find_first(area, lambda c: c.ControlTypeName == "GroupControl"
+                   and _name(c) == "Currently streaming message", max_depth=4) is not None:
+        return True
+    box = _prompt_box(win)
+    node = box
+    for _ in range(5):  # the Stop/Send button sits a few levels up from the message box
+        try:
+            node = node.GetParentControl() if node is not None else None
+        except Exception:
+            node = None
+        if node is None:
+            break
+        if _buttons_named(node, {"Stop"}, max_depth=6):
+            return True
+    return False
+
+
+def is_reading(hwnd):
+    """True while Claude is reading a reply out loud (its button shows Pause)."""
+    return bool(_buttons_named(_chat_area(_window(hwnd)), {"Pause"}))
+
+
+def read_last_reply(hwnd):
+    """Presses Read aloud on Claude's newest reply. False if there's no reply to read."""
+    buttons = _buttons_named(_chat_area(_window(hwnd)), {"Read aloud"})
+    return bool(buttons) and switch_to(buttons[-1])
+
+
+def stop_reading(hwnd):
+    """Stops Claude reading out loud. True if it was reading."""
+    buttons = _buttons_named(_chat_area(_window(hwnd)), {"Pause"})
+    for b in buttons:
+        switch_to(b)
+    return bool(buttons)

@@ -2,7 +2,7 @@
 ; Build (after PyInstaller, from this folder): ISCC.exe installer.iss  ->  output\Handsoff-Setup-<version>.exe
 
 #define AppName "Handsoff"
-#define AppVersion "1.2.4"
+#define AppVersion "1.3.0"
 #define AppExe "Handsoff.exe"
 
 [Setup]

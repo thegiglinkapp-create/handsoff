@@ -33,12 +33,13 @@ Handsoff is a small Windows app for the **Claude desktop app**. Say a wake word,
 ## Features
 
 - **Wake word + send word.** Nothing happens until you say "Hey Claude", and nothing is sent until "enter" is the last word you say. Change both in settings.
+- **Hear the reply.** Say "Hey Claude, read that" and Claude reads its latest reply out loud. Or turn on "Read replies aloud" in settings and every reply is read as soon as Claude finishes. Say "stop" to stop.
 - **Switch chats by voice.** "Switch to my website project" or "let's go to the budget tracker" opens that chat or project in Claude.
 - **Lock one chat.** Pick a chat and everything you say goes there.
 - **Fix mistakes by voice.** "delete that", "clear all", "cancel".
 - **Only types into Claude.** It never types into Discord, your browser or anything else, and it only listens while Claude is open.
 - **Minimize to the taskbar** and it keeps listening.
-- **100% offline.** Speech recognition (Whisper) runs on your own PC. Nothing you say leaves your computer.
+- **100% offline speech recognition.** Whisper runs on your own PC. Nothing you say leaves your computer, except the messages you choose to send to Claude.
 
 | Pick a chat | Built-in guide | Settings |
 |---|---|---|
@@ -54,6 +55,8 @@ Handsoff is a small Windows app for the **Claude desktop app**. Say a wake word,
 | "delete that" | Remove the last bit you said |
 | "clear all" | Remove everything so far |
 | "cancel" | Clear everything and stop listening |
+| "read that" | Read Claude's latest reply out loud |
+| "stop" | Stop reading |
 | "stop listening" / "start listening" | Pause / resume |
 
 ## Install
@@ -95,6 +98,7 @@ ISCC.exe installer.iss
 
 - **Speech:** [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`base.en`, int8, on the CPU), with the wake word, send word and your chat names fed in as hints so they're recognised reliably.
 - **Talking to Claude:** Windows UI Automation reads Claude's sidebar to find and switch chats, then the message is pasted into Claude's message box and sent.
+- **Reading replies:** Handsoff waits until Claude's Stop button disappears, then presses the Claude app's own Read aloud button on the newest reply. While Claude is speaking, Handsoff ignores everything except "stop" and the wake word, so it doesn't transcribe Claude's voice.
 - **UI:** [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter).
 
 Built with a lot of help from Claude itself.

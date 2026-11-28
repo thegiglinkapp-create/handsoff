@@ -137,6 +137,12 @@ CMD_CLEAR_ALL = {"clear all", "clear", "clear it", "clear that", "delete all", "
 CMD_CANCEL = {"cancel", "cancel that", "never mind", "nevermind", "forget it"}
 CMD_PAUSE = {"stop listening", "pause listening"}
 CMD_RESUME = {"start listening", "resume listening"}
+CMD_READ = {"read that", "read it", "read that out", "read it out", "read that aloud", "read it aloud",
+            "read aloud", "read out loud", "read it out loud", "read that out loud", "read the reply",
+            "read the answer", "read me that", "read it to me", "read that to me", "read me the reply",
+            "read the last message", "read your reply", "read your answer", "read"}
+CMD_STOP_READING = {"stop", "stop reading", "stop talking", "stop it", "stop that", "quiet", "be quiet",
+                    "pause reading", "shush", "hush", "silence", "that's enough", "thats enough"}
 
 VOICE_COMMANDS = [
     ('"Hey Claude"', "start a message"),
@@ -145,6 +151,8 @@ VOICE_COMMANDS = [
     ('"delete that"', "remove the last bit"),
     ('"clear all"', "remove everything"),
     ('"cancel"', "stop this message"),
+    ('"read that"', "read Claude's reply aloud"),
+    ('"stop"', "stop reading"),
     ('"stop listening"', "pause (\"start listening\" resumes)"),
 ]
 
@@ -263,7 +271,7 @@ VK_CONTROL, VK_V, VK_RETURN = 0x11, 0x56, 0x0D
 KEYEVENTF_KEYUP = 0x0002
 LOG_PATH = os.path.join(DATA_DIR, "talk_to_claude.log")
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.3.0"
 # Your feedback form's link (e.g. a free Tally form). The Feedback button appears once this is set.
 FEEDBACK_URL = "https://tally.so/r/o9GdAb"
 # Your Buy Me a Coffee page. The Support button appears once this is set.
@@ -361,7 +369,8 @@ def command_of(text: str):
     core = " ".join(w for w in words if w not in FILLER) or " ".join(words)
     full = " ".join(words)
     for name, phrases in (("pause", CMD_PAUSE), ("resume", CMD_RESUME), ("cancel", CMD_CANCEL),
-                          ("clear", CMD_CLEAR_ALL), ("delete", CMD_DELETE_LAST)):
+                          ("clear", CMD_CLEAR_ALL), ("delete", CMD_DELETE_LAST), ("read", CMD_READ),
+                          ("stop_reading", CMD_STOP_READING)):
         if full in phrases or core in phrases:
             return name
     return None
@@ -419,6 +428,11 @@ class App:
 
         self.settings = self.load_settings()
         self.pinned = self.settings.get("pinned_chat")  # None = whichever chat is open
+        # Reading replies aloud (with the Claude app's own Read aloud button).
+        self.read_replies = tk.BooleanVar(value=bool(self.settings.get("read_replies", False)))
+        self.reading = False          # Claude is reading out loud: ignore its voice on the mic
+        self.read_started_at = 0.0
+        self.read_job = 0             # bumped to cancel a pending "read it when Claude finishes"
         self.current_title = None
         self.apply_words(self.settings.get("wake_words"), self.settings.get("send_words"))
 
@@ -480,31 +494,38 @@ class App:
                 f'Finish with "{send}" as your last word to send it.',
                 "Or click Send now. The message goes into Claude and Enter is pressed for you.",
             ]),
-            ("3", "Change chats and projects", [
+            ("3", "Hear Claude's reply", [
+                f'Say "{wake}, read that" to hear Claude\'s latest reply.',
+                'Or click ⚙ and turn on "Read replies aloud": each reply is read out '
+                "as soon as Claude finishes.",
+                'Say "stop" to stop it. A headset works best.',
+            ]),
+            ("4", "Change chats and projects", [
                 'Say "switch to" plus a chat name: "switch to job tracker".',
                 'Natural works too: "can we move to …", "let\'s go to …".',
                 "Say a project name to open its newest chat.",
                 "Keep talking after the name and it goes to that chat.",
             ]),
-            ("4", "Lock one chat", [
+            ("5", "Lock one chat", [
                 "Click the name under SENDING TO and pick a chat.",
                 "It always sends there, even if you're looking at another chat.",
                 'Pick "Follow the open chat" to unlock.',
             ]),
-            ("5", "Fix mistakes", [
+            ("6", "Fix mistakes", [
                 '"delete that" removes the last bit. "clear all" removes everything.',
                 '"cancel" drops the message and stops listening.',
                 "Or use the Undo and Clear buttons.",
             ]),
-            ("6", "Your own words", [
+            ("7", "Your own words", [
                 "Click ⚙ to set your own wake words and send words,",
                 'e.g. "Computer" to start and "send it" to send. Separate with commas.',
             ]),
-            ("7", "Good to know", [
+            ("8", "Good to know", [
                 '"stop listening" pauses; "start listening" resumes.',
                 "– minimizes to the taskbar and it keeps listening.",
                 "It only works while the Claude app is open, and only types into Claude.",
-                "Everything runs on your PC. Nothing you say is sent anywhere.",
+                "Speech recognition runs on your PC. Nothing you say is sent anywhere "
+                "except the messages you send to Claude.",
             ]),
         ]
         for num, title, lines in sections:
@@ -665,7 +686,10 @@ class App:
         self.help = ctk.CTkFrame(self.root, fg_color=CARD, corner_radius=8)
         ctk.CTkSwitch(self.help, text="Wait for a wake word", variable=self.use_wake_word,
                       command=self.wake_mode_changed, font=(FONT, 12), text_color=FG,
-                      progress_color=ACCENT, button_color=FG, fg_color=LINE).pack(anchor="w", padx=16, pady=(12, 10))
+                      progress_color=ACCENT, button_color=FG, fg_color=LINE).pack(anchor="w", padx=16, pady=(12, 6))
+        ctk.CTkSwitch(self.help, text="Read replies aloud", variable=self.read_replies,
+                      command=self.read_mode_changed, font=(FONT, 12), text_color=FG,
+                      progress_color=ACCENT, button_color=FG, fg_color=LINE).pack(anchor="w", padx=16, pady=(0, 10))
 
         entry_style = dict(height=32, corner_radius=8, font=(FONT, 12), fg_color=BG, border_color=LINE,
                            border_width=1, text_color=FG)
@@ -709,7 +733,8 @@ class App:
         self.wake_re = build_wake(self.wake_words)
         self.trigger_re = build_trigger(self.send_words)
         # Nudge the speech model towards these exact words.
-        self.base_hotwords = ". ".join(self.wake_words + self.send_words + ["Delete that", "Switch to"]) + "."
+        self.base_hotwords = ". ".join(self.wake_words + self.send_words
+                                       + ["Delete that", "Switch to", "Read that"]) + "."
         self.update_hotwords()
 
     def update_hotwords(self):
@@ -842,6 +867,15 @@ class App:
                 if title != last:
                     self.ui_queue.put(("chat", title))
                     last = title
+                # Is Claude reading out loud (also when you clicked Read aloud yourself)?
+                if self.claude_is_running:
+                    try:
+                        hwnd = find_claude_window()
+                        reading = bool(hwnd) and claude_ui.is_reading(hwnd)
+                        if reading != self.reading:
+                            self.ui_queue.put(("reading", reading))
+                    except Exception:
+                        pass
                 # Every ~30 s, teach the speech model the chat and project names in the sidebar,
                 # so unusual chat names are recognised correctly.
                 ticks += 1
@@ -906,6 +940,60 @@ class App:
         self.awake = False
         self.wake_word_on = self.use_wake_word.get()
 
+    def read_mode_changed(self):
+        self.settings["read_replies"] = bool(self.read_replies.get())
+        self.write_settings()
+        if not self.read_replies.get():
+            self.read_job += 1  # forget any reply waiting to be read
+        log(f"read replies aloud: {self.settings['read_replies']}")
+
+    # ---- reading replies aloud
+    def read_reply(self):
+        """Presses Read aloud on Claude's newest reply."""
+        hwnd = find_claude_window()
+        if hwnd and claude_ui.read_last_reply(hwnd):
+            self.reading, self.read_started_at = True, time.time()
+            self.set_last('Reading Claude\'s reply. Say "stop" to stop.')
+            log("reading reply aloud")
+        else:
+            beep("error")
+            self.set_last("There's no reply to read yet.")
+
+    def stop_reading(self):
+        self.read_job += 1
+        hwnd = find_claude_window()
+        if hwnd:
+            claude_ui.stop_reading(hwnd)
+        self.reading = False
+        self.set_last("Stopped reading.")
+        log("stopped reading")
+
+    def read_when_done(self, chat):
+        """After a message is sent: wait for Claude to finish replying, then read the reply."""
+        self.read_job += 1
+        job = self.read_job
+
+        def wait():
+            with claude_ui.auto.UIAutomationInitializerInThread():
+                hwnd = find_claude_window()
+                start = time.time()
+                # Give Claude a moment to start, then wait until it has been quiet for 2 seconds.
+                while time.time() - start < 12 and job == self.read_job:
+                    if claude_ui.claude_busy(hwnd):
+                        break
+                    time.sleep(0.4)
+                quiet_since = None
+                while job == self.read_job and time.time() - start < 30 * 60:
+                    if claude_ui.claude_busy(hwnd):
+                        quiet_since = None
+                    elif quiet_since is None:
+                        quiet_since = time.time()
+                    elif time.time() - quiet_since >= 2.0:
+                        self.ui_queue.put(("read", (job, chat)))
+                        return
+                    time.sleep(0.6)
+        threading.Thread(target=wait, daemon=True).start()
+
     def mic_allowed(self):
         """Called from the mic thread. With "Hey Claude" on, any window works as long as the
         Claude app is open; without it, only while Claude is the window in front."""
@@ -927,6 +1015,8 @@ class App:
             self.set_status("Off", FAINT, "Voice is switched off.")
         elif self.paused_by_voice:
             self.set_status("Paused", AMBER, 'Say "start listening" to resume.')
+        elif self.reading:
+            self.set_status("Claude is reading", ACCENT, 'Say "stop" to stop it.')
         elif not self.claude_is_running:
             self.set_status("Claude app isn't open", FAINT, "Open the Claude app to use voice.")
         elif not self.use_wake_word.get() and not claude_in_front():
@@ -950,6 +1040,16 @@ class App:
                 elif kind == "chat":
                     self.current_title = payload
                     self.update_target_label()
+                elif kind == "reading":
+                    # Right after pressing Read aloud, Claude may not show Pause yet: trust it a moment.
+                    if payload or time.time() - self.read_started_at > 4:
+                        self.reading = payload
+                elif kind == "read":
+                    job, chat = payload
+                    # Still the newest request, still on that chat, and you're not mid-sentence.
+                    if (job == self.read_job and self.read_replies.get() and not self.reading
+                            and chat == self.current_title and not self.chunks):
+                        self.read_reply()
                 elif kind == "claude":
                     self.claude_is_running = payload
                     if payload:
@@ -980,6 +1080,17 @@ class App:
             self.paused_by_voice = True
             self.go_idle()
             return
+
+        # While Claude reads out loud the mic hears it too: only "stop", or the wake word, count.
+        if cmd == "stop_reading":
+            if self.reading:
+                self.stop_reading()
+                return
+            cmd = None  # not reading: a plain "stop" is just part of what you're saying
+        if self.reading:
+            if not self.wake_re.search(text):
+                return  # Claude's own voice coming through the speakers
+            self.stop_reading()  # "Hey Claude" talks over it: stop reading and listen
 
         if not self.listening_now():
             match = self.wake_re.search(text)
@@ -1015,6 +1126,11 @@ class App:
             self.go_idle()
             self.set_last("Cancelled.")
             beep("delete")
+            return
+        if cmd == "read" and not self.chunks:
+            self.read_reply()
+            if self.use_wake_word.get():
+                self.awake = False
             return
         switch = SWITCH.match(text)
         name = self.trigger_re.sub("", switch.group("name")).strip() if switch else ""
@@ -1161,7 +1277,8 @@ class App:
             self.set_last("Not sent: couldn't switch to the Claude window. Your text is kept.")
             return False
         claude_ui.focus_prompt(find_claude_window())  # make sure the cursor is in the message box
-        log(f"sending to {claude_ui.current_chat(find_claude_window())!r}: {message!r}")
+        sent_to = claude_ui.current_chat(find_claude_window())
+        log(f"sending to {sent_to!r}: {message!r}")
         try:
             old_clip = self.root.clipboard_get()
         except tk.TclError:
@@ -1172,6 +1289,8 @@ class App:
         paste_and_enter()
         beep("send")
         self.set_last("Sent: " + (message if len(message) < 120 else message[:117] + "..."))
+        if self.read_replies.get():
+            self.read_when_done(sent_to or self.current_title)
 
         def restore():
             self.root.clipboard_clear()
