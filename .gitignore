@@ -1,0 +1,18 @@
+# Your personal data: never upload these
+settings.json
+*.log
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Speech model (downloaded by packaging/fetch_model.py)
+models/
+
+# Build output
+packaging/build/
+packaging/dist/
+packaging/output/
+*.exe
